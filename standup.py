@@ -28,6 +28,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 CONFIG_PATH = Path(os.environ.get("STANDUP_CONFIG", "~/.config/standup-bot/config.env")).expanduser()
+# Only these are read from the environment: os.environ has many unrelated variables.
+CONFIG_KEYS = (
+    "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HOLIDAY_COUNTRIES", "EXTRA_DAYS_OFF", "EXTRA_WORKDAYS",
+    "BIRTHDAY", "BIRTHDAY_MESSAGE", "PAUSE_UNTIL", "PROJECTS_DIR", "GIT_EMAILS", "EXCLUDE_REPOS",
+    "GITHUB_ENABLED", "MEMORY_ENABLED", "JIRA_ENABLED", "ACLI_BIN", "JIRA_JQL", "LLM_ENABLED",
+    "CLAUDE_BIN", "CLAUDE_MODEL",
+)
 STATE_PATH = Path("~/.local/state/standup-bot/last_run").expanduser()
 BIRTHDAY_STATE_PATH = STATE_PATH.with_name("last_birthday")
 BIRTHDAY_PROMPT = """\
@@ -48,7 +55,8 @@ JIRA_STATUS_ORDER = ["In Progress", "In Review", "Blocked", "To Do"]
 # ---------------------------------------------------------------- config
 
 def load_config() -> dict[str, str]:
-    """Read a KEY=VALUE file. Environment variables take precedence."""
+    """Read a KEY=VALUE file. Environment variables of known keys take precedence,
+    even for keys the file doesn't set."""
     cfg: dict[str, str] = {}
     if CONFIG_PATH.exists():
         for line in CONFIG_PATH.read_text().splitlines():
@@ -57,8 +65,9 @@ def load_config() -> dict[str, str]:
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip()] = value.strip().strip('"').strip("'")
-    for key in list(cfg):
-        cfg[key] = os.environ.get(key, cfg[key])
+    for key in CONFIG_KEYS:
+        if key in os.environ:
+            cfg[key] = os.environ[key]
     return cfg
 
 
