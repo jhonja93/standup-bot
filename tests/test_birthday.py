@@ -50,13 +50,13 @@ class SendBirthdayTest(unittest.TestCase):
         self.assertEqual(send.call_args.args[2], "Hi\nthere")
 
     @mock.patch.object(standup, "send_telegram")
-    @mock.patch.object(standup, "ask_claude", return_value="🎂 From Claude")
+    @mock.patch.object(standup, "ask_llm", return_value="🎂 From Claude")
     def test_claude_writes_the_message_when_llm_is_enabled(self, ask, send):
         send_birthday({**self.cfg, "LLM_ENABLED": "true"}, date(2026, 12, 27), dry_run=False)
         self.assertEqual(send.call_args.args[2], "🎂 From Claude")
 
     @mock.patch.object(standup, "send_telegram")
-    @mock.patch.object(standup, "ask_claude", side_effect=RuntimeError("timeout"))
+    @mock.patch.object(standup, "ask_llm", side_effect=RuntimeError("timeout"))
     def test_falls_back_to_fixed_message_when_claude_fails(self, ask, send):
         cfg = {**self.cfg, "LLM_ENABLED": "true", "BIRTHDAY_MESSAGE": "Fixed"}
         send_birthday(cfg, date(2026, 12, 27), dry_run=False)

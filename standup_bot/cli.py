@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -35,8 +36,10 @@ CONFIG_KEYS = (
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HOLIDAY_COUNTRIES", "EXTRA_DAYS_OFF", "EXTRA_WORKDAYS",
     "BIRTHDAY", "BIRTHDAY_MESSAGE", "PAUSE_UNTIL", "PROJECTS_DIR", "GIT_EMAILS", "EXCLUDE_REPOS",
     "GITHUB_ENABLED", "GITHUB_OWNERS", "MEMORY_ENABLED", "JIRA_ENABLED", "ACLI_BIN", "JIRA_JQL", "LLM_ENABLED",
-    "CLAUDE_BIN", "CLAUDE_MODEL",
+    "CLAUDE_BIN", "CLAUDE_MODEL", "GH_BIN", "LLM_PROVIDER", "LLM_MODEL", "LLM_API_KEY", "LLM_API_URL",
 )
+ANTHROPIC_API_VERSION = "2026-10-21"
+LLM_HTTP_TIMEOUT = 120
 STATE_PATH = Path("~/.local/state/standup-bot/last_run").expanduser()
 BIRTHDAY_STATE_PATH = STATE_PATH.with_name("last_birthday")
 BIRTHDAY_PROMPT = """\
@@ -192,12 +195,21 @@ def run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None,
     return result.stdout
 
 
-def find_repos(root: Path, exclude: list[str]) -> list[Path]:
-    return sorted(p.parent for p in root.glob("*/.git") if p.parent.name not in exclude)
+def find_repos(roots: list[Path], exclude: list[str]) -> list[Path]:
+    """Direct subfolders of each root that are git repos. A repo under two roots counts once."""
+    repos = {p.parent.resolve() for root in roots for p in root.glob("*/.git") if p.parent.name not in exclude}
+    return sorted(repos)
+
+
+def repo_labels(repos: list[Path]) -> dict[Path, str]:
+    """Folder name, or parent/name when two roots have a repo with the same name."""
+    names = [r.name for r in repos]
+    return {r: r.name if names.count(r.name) == 1 else f"{r.parent.name}/{r.name}" for r in repos}
 
 
 def collect_git(report: Report, repos: list[Path], emails: list[str]) -> None:
     author_args = [f"--author={e}" for e in emails]
+    labels = repo_labels(repos)
     for repo in repos:
         try:
             # --since filters by commit date; we also filter by author date
@@ -217,7 +229,7 @@ def collect_git(report: Report, repos: list[Path], emails: list[str]) -> None:
                 branch = ref.removeprefix("refs/heads/").removeprefix("refs/remotes/").removeprefix("origin/")
                 lines.append(f"{subject} ({branch})")
             if lines:
-                report.commits[repo.name] = list(reversed(lines))  # chronological order
+                report.commits[labels[repo]] = list(reversed(lines))  # chronological order
 
             # Only count files touched within the window; otherwise a repo with
             # months-old uncommitted leftovers would show up every day.
@@ -231,12 +243,12 @@ def collect_git(report: Report, repos: list[Path], emails: list[str]) -> None:
                 except OSError:  # deleted file: also work in progress
                     recent += 1
             if recent:
-                report.dirty[repo.name] = recent
+                report.dirty[labels[repo]] = recent
         except Exception as exc:  # un repo roto no debe tumbar el reporte entero
-            report.errors.append(f"git {repo.name}: {exc}")
+            report.errors.append(f"git {labels[repo]}: {exc}")
 
 
-def collect_github(report: Report, owners: list[str]) -> None:
+def collect_github(report: Report, owners: list[str], gh: str = "gh") -> None:
     """PRs you opened, merged or closed, and PRs you reviewed, within the window.
 
     `owners` limits both searches to those users/orgs (empty = all), so personal projects stay
@@ -253,7 +265,7 @@ def collect_github(report: Report, owners: list[str]) -> None:
         return bool(timestamp) and datetime.fromisoformat(timestamp.replace("Z", "+00:00")) >= report.since
 
     try:
-        authored = json.loads(run(["gh", "search", "prs", "--author=@me", *owner_args, f"--updated=>={day}",
+        authored = json.loads(run([gh, "search", "prs", "--author=@me", *owner_args, f"--updated=>={day}",
                                    "--json", fields, "--limit", "30"]))
         mine = {(pr["repository"]["name"], pr["number"]) for pr in authored}
         for pr in authored:
@@ -267,15 +279,15 @@ def collect_github(report: Report, owners: list[str]) -> None:
                 continue  # touched by someone else, not by you
             report.prs.append(f"[{action}] {pr['repository']['name']}#{pr['number']} {pr['title']}")
 
-        reviewed = json.loads(run(["gh", "search", "prs", "--reviewed-by=@me", *owner_args, f"--updated=>={day}",
+        reviewed = json.loads(run([gh, "search", "prs", "--reviewed-by=@me", *owner_args, f"--updated=>={day}",
                                    "--json", fields, "--limit", "30"]))
-        login = run(["gh", "api", "user", "--jq", ".login"]).strip()
+        login = run([gh, "api", "user", "--jq", ".login"]).strip()
         for pr in reviewed:
             if (pr["repository"]["name"], pr["number"]) in mine:
                 continue
             # The search can't tell when you reviewed, so check the reviews themselves.
             repo = pr["repository"]["nameWithOwner"]
-            submitted = run(["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr['number']}/reviews",
+            submitted = run([gh, "api", "--paginate", f"repos/{repo}/pulls/{pr['number']}/reviews",
                              "--jq", f'.[] | select(.user.login == "{login}") | .submitted_at'])
             if any(within(t) for t in submitted.split()):
                 report.reviews.append(f"{pr['repository']['name']}#{pr['number']} {pr['title']}")
@@ -305,8 +317,10 @@ def collect_memory(report: Report, root: Path, exclude: list[str], max_body: int
     projects_dir = Path("~/.claude/projects").expanduser()
     encoded_root = re.sub(r"[^A-Za-z0-9]", "-", str(root))
     try:
-        for project in sorted(projects_dir.glob(encoded_root + "*")):
-            name = project.name.removeprefix(encoded_root).lstrip("-") or "workspace"
+        # The root itself and its subfolders, but not ~/Documents2 when the root is ~/Documents.
+        projects = [*projects_dir.glob(encoded_root), *projects_dir.glob(encoded_root + "-*")]
+        for project in sorted(projects):
+            name = project.name.removeprefix(encoded_root).lstrip("-") or root.name
             if name in exclude:
                 continue
             for note in sorted((project / "memory").glob("*.md")):
@@ -383,28 +397,86 @@ Use the project notes only as context: never copy hosts, IPs, credentials \
 or env var names into the update. If the input has an Errors section, append it unchanged at the end."""
 
 
-def ask_claude(cfg: dict[str, str], system_prompt: str, data: str) -> str:
-    """One-shot Claude call: own system prompt, no tools, no saved session."""
-    cmd = [os.path.expanduser(cfg.get("CLAUDE_BIN", "~/.local/bin/claude")), "-p",
-           "--system-prompt", system_prompt, "--tools", "",
-           "--output-format", "text", "--no-session-persistence"]
-    if cfg.get("CLAUDE_MODEL"):
-        cmd += ["--model", cfg["CLAUDE_MODEL"]]
-    # Neutral cwd: no project CLAUDE.md to leak into the output.
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    out = run(cmd, cwd=STATE_PATH.parent, stdin=data, timeout=300).strip()
+def ask_llm(cfg: dict[str, str], system_prompt: str, data: str) -> str:
+    """One-shot call to the configured LLM (LLM_PROVIDER). No tools in any of them: the input
+    includes text other people wrote (PR titles), so the model must not be able to act."""
+    provider = cfg.get("LLM_PROVIDER", "claude-code")
+    if provider == "claude-code":
+        out = ask_claude_code(cfg, system_prompt, data)
+    elif provider == "anthropic":
+        out = ask_anthropic(cfg, system_prompt, data)
+    elif provider == "openai":
+        out = ask_openai(cfg, system_prompt, data)
+    else:
+        raise RuntimeError(f"unknown LLM_PROVIDER {provider!r} (claude-code, anthropic or openai)")
+    out = out.strip()
     if not out:
         raise RuntimeError("empty response")
     return out
 
 
+def ask_claude_code(cfg: dict[str, str], system_prompt: str, data: str) -> str:
+    """Claude Code CLI with your login: own system prompt, no tools, no saved session."""
+    cmd = [os.path.expanduser(cfg.get("CLAUDE_BIN", "~/.local/bin/claude")), "-p",
+           "--system-prompt", system_prompt, "--tools", "",
+           "--output-format", "text", "--no-session-persistence"]
+    model = cfg.get("LLM_MODEL") or cfg.get("CLAUDE_MODEL")  # CLAUDE_MODEL: name before 1.2
+    if model:
+        cmd += ["--model", model]
+    # Neutral cwd: no project CLAUDE.md to leak into the output.
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return run(cmd, cwd=STATE_PATH.parent, stdin=data, timeout=300)
+
+
+def api_settings(cfg: dict[str, str], default_url: str, key_required: bool) -> tuple[str, str, str]:
+    model, key = cfg.get("LLM_MODEL", ""), cfg.get("LLM_API_KEY", "")
+    if not model:  # no default: a model id hardcoded here would eventually be retired
+        raise RuntimeError("LLM_MODEL is required for this LLM_PROVIDER")
+    if key_required and not key:
+        raise RuntimeError("LLM_API_KEY is required for this LLM_PROVIDER")
+    return (cfg.get("LLM_API_URL") or default_url).rstrip("/"), model, key
+
+
+def ask_anthropic(cfg: dict[str, str], system_prompt: str, data: str) -> str:
+    """Claude API (Messages) with an API key."""
+    url, model, key = api_settings(cfg, "https://api.anthropic.com", key_required=True)
+    body = post_json(f"{url}/v1/messages",
+                     {"Authorization": f"Bearer {key}", "anthropic-version": ANTHROPIC_API_VERSION},
+                     {"model": model, "max_tokens": 2048, "system": system_prompt,
+                      "messages": [{"role": "user", "content": data}]})
+    return "".join(block.get("text", "") for block in body.get("content", []) if block.get("type") == "text")
+
+
+def ask_openai(cfg: dict[str, str], system_prompt: str, data: str) -> str:
+    """Any OpenAI-compatible Chat Completions API: OpenAI, Gemini, Groq, OpenRouter, Ollama..."""
+    url, model, key = api_settings(cfg, "https://api.openai.com/v1", key_required=False)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}  # local servers need none
+    body = post_json(f"{url}/chat/completions", headers,
+                     {"model": model, "messages": [{"role": "system", "content": system_prompt},
+                                                   {"role": "user", "content": data}]})
+    try:
+        return body["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"unexpected response: {str(body)[:200]}") from exc
+
+
+def post_json(url: str, headers: dict[str, str], payload: dict) -> dict:
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=LLM_HTTP_TIMEOUT) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as exc:  # the body says why (bad model, no credit...); never the key
+        raise RuntimeError(f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:300]}") from exc
+
+
 def render_llm(r: Report, cfg: dict[str, str]) -> str:
-    """Spoken-style summary by Claude. Only commit subjects and titles are sent, never diffs."""
+    """Spoken-style summary by the LLM. Only commit subjects and titles are sent, never diffs."""
     data = render_template(r)
     if r.memory:  # the LLM gets the full notes; the template only the description
         data += "\n\n# Project notes updated in this period (status, decisions, what is pending)\n"
         data += "\n\n".join(f"## {project}: {desc}\n{body}" for project, desc, body in r.memory)
-    return ask_claude(cfg, LLM_SYSTEM_PROMPT, data)
+    return ask_llm(cfg, LLM_SYSTEM_PROMPT, data)
 
 
 # ---------------------------------------------------------------- deliver
@@ -465,9 +537,9 @@ def send_birthday(cfg: dict[str, str], today: date, dry_run: bool) -> None:
     message = cfg.get("BIRTHDAY_MESSAGE", "").replace("\\n", "\n") or BIRTHDAY_DEFAULT_MESSAGE
     if cfg.get("LLM_ENABLED", "false") == "true":
         try:
-            message = ask_claude(cfg, BIRTHDAY_PROMPT, f"Today is {today:%A, %B %d, %Y}.")
+            message = ask_llm(cfg, BIRTHDAY_PROMPT, f"Today is {today:%A, %B %d, %Y}.")
         except Exception as exc:  # the fixed message is the fallback
-            print(f"birthday: Claude unavailable ({exc}), sending the fixed message", file=sys.stderr)
+            print(f"birthday: LLM unavailable ({exc}), sending the fixed message", file=sys.stderr)
     if dry_run:
         print(message, end="\n\n")
         return
@@ -475,7 +547,7 @@ def send_birthday(cfg: dict[str, str], today: date, dry_run: bool) -> None:
         token, chat_id = telegram_credentials(cfg)
         try:
             send_telegram(token, chat_id, message)
-        except RuntimeError:  # most likely invalid HTML from Claude
+        except RuntimeError:  # most likely invalid HTML from the LLM
             send_telegram(token, chat_id, message, parse_mode=None)
     except Exception as exc:  # a failed greeting must not block the standup report
         print(f"birthday: {exc}", file=sys.stderr)
@@ -532,13 +604,15 @@ def main() -> int:
 
     report = Report(since=resolve_since(args.since, now, calendar))
 
-    root = Path(cfg.get("PROJECTS_DIR", "~/Documents")).expanduser()
-    repos = find_repos(root, csv(cfg.get("EXCLUDE_REPOS", "")))
+    roots = [Path(d).expanduser() for d in csv(cfg.get("PROJECTS_DIR", "~/Documents"))]
+    report.errors += [f"PROJECTS_DIR: {root} is not a directory" for root in roots if not root.is_dir()]
+    repos = find_repos(roots, csv(cfg.get("EXCLUDE_REPOS", "")))
     collect_git(report, repos, csv(cfg.get("GIT_EMAILS", "")))
     if cfg.get("GITHUB_ENABLED", "true") == "true":
-        collect_github(report, csv(cfg.get("GITHUB_OWNERS", "")))
+        collect_github(report, csv(cfg.get("GITHUB_OWNERS", "")), os.path.expanduser(cfg.get("GH_BIN", "gh")))
     if cfg.get("MEMORY_ENABLED", "true") == "true":
-        collect_memory(report, root, csv(cfg.get("EXCLUDE_REPOS", "")))
+        for root in roots:
+            collect_memory(report, root, csv(cfg.get("EXCLUDE_REPOS", "")))
     if cfg.get("JIRA_ENABLED", "true") == "true":
         collect_jira(report, os.path.expanduser(cfg.get("ACLI_BIN", "~/.local/bin/acli")),
                      cfg.get("JIRA_JQL", "assignee = currentUser() AND statusCategory != Done "
