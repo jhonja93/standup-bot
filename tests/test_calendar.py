@@ -10,7 +10,7 @@ from unittest import mock
 
 import holidays  # noqa: F401  (fail loudly if the package is missing)
 
-from standup import Calendar, previous_workday_start
+from standup_bot.cli import Calendar, previous_workday_start
 
 
 class CalendarTest(unittest.TestCase):

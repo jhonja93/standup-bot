@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "standup-bot"
+dynamic = ["version"]
+description = "Your daily standup, written for you before you wake up, and sent to Telegram."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = ["holidays>=0.71"]
+
+[project.scripts]
+standup-bot = "standup_bot.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/jhonja93/standup-bot"
+
+[tool.setuptools]
+packages = ["standup_bot"]
+
+[tool.setuptools.package-data]
+standup_bot = ["config.example.env", "systemd/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "standup_bot.__version__" }

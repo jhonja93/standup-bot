@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A single-file Python 3.9+ script (`standup.py`, stdlib only plus the optional `holidays` package). A systemd user timer runs it daily at 05:00. It collects the user's activity since the last report, renders a standup update, and sends it to Telegram. `README.md` is the user-facing doc. Keep it in sync when you change config keys, flags or behavior: its config table is the only list of config keys.
+A Python 3.9+ package (`standup_bot/`, stdlib only plus `holidays`), installed with `pipx install git+…@vX.Y.Z` (never by name: `standup-bot` on PyPI is someone else's project). All the bot logic is in `standup_bot/cli.py`. `installer.py` holds `install`/`uninstall`, and `systemd/` and `config.example.env` are package data. A systemd user timer runs it daily at 05:00. It collects the user's activity since the last report, renders a standup update, and sends it to Telegram. `README.md` is the user-facing doc. Keep it in sync when you change config keys, flags or behavior: its config table is the only list of config keys.
 
 ## Commands
 
@@ -16,9 +16,18 @@ python3 -m unittest tests.test_birthday.SendBirthdayTest.test_sends_once_per_yea
 ./standup.py --dry-run --force             # print today's report; sends nothing, checkpoint untouched
 ./standup.py --dry-run --force --no-llm    # same, plain template (no Claude call)
 ./standup.py --force --no-checkpoint       # really send, but keep tomorrow's window intact
+
+# check the package itself, in a throwaway pipx home (never the user's real one):
+PIPX_HOME=$TMP/pipx PIPX_BIN_DIR=$TMP/bin pipx install . && $TMP/bin/standup-bot --version
 ```
 
-There is no linter, formatter, build step or dependency file. `./install.sh` (re)installs the systemd units. It rewrites the `.service` with the clone's real path and symlinks the `.timer`. Run it again after editing `systemd/standup-bot.service`.
+There is no linter or formatter. The version lives only in `standup_bot/__version__` (pyproject reads it); a release is that bump plus an annotated `vX.Y.Z` tag and a GitHub release. Semver applies to config keys and CLI flags.
+
+Two ways to install, and both must keep working:
+- **pipx:** `standup-bot install` writes the units with `ExecStart=<venv python> -m standup_bot`.
+- **Clone:** `./install.sh` runs the same installer, which detects the source tree (`installer.source_tree()`) and writes `ExecStart=<python> <clone>/standup.py`.
+
+The root `standup.py` is only a shim, but keep it: services installed by 1.0 run it directly. `install` always overwrites the unit files and never the config. It replaces a symlinked unit (1.0's `install.sh` symlinked the timer into the clone) instead of writing through it. User customizations belong in systemd drop-ins (`systemctl --user edit`).
 
 **Don't run `./standup.py` without `--dry-run` or `--no-checkpoint` while testing.** A real send moves `~/.local/state/standup-bot/last_run`, and the next morning's report then loses part of its window.
 

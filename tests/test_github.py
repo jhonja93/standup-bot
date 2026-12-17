@@ -3,8 +3,8 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-import standup
-from standup import Report, collect_github
+import standup_bot.cli as standup
+from standup_bot.cli import Report, collect_github
 
 
 class CollectGithubTest(unittest.TestCase):

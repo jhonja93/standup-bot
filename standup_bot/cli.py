@@ -1,14 +1,14 @@
-#!/usr/bin/env python3
 """Daily standup summary: commits, PRs, uncommitted work, Claude Code notes and Jira tickets.
 
 Pipeline:  collect (git / gh / memory / jira)  ->  render (template or LLM)  ->  deliver (Telegram or stdout)
 
 Usage:
-    standup.py              # normal run (what the timer launches)
-    standup.py --dry-run    # print the message; send nothing, don't move the checkpoint
-    standup.py --since 2026-10-10T00:00   # force the start of the time window
-    standup.py --force      # run even on a day off (weekend, holiday) or during a pause
-    standup.py --no-checkpoint   # send a test without changing the next report's window
+    standup-bot              # normal run (what the timer launches)
+    standup-bot --dry-run    # print the message; send nothing, don't move the checkpoint
+    standup-bot --since 2026-10-10T00:00   # force the start of the time window
+    standup-bot --force      # run even on a day off (weekend, holiday) or during a pause
+    standup-bot --no-checkpoint   # send a test without changing the next report's window
+    standup-bot install      # config file + systemd timer (05:00 daily); uninstall removes the timer
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from . import __version__
 
 CONFIG_PATH = Path(os.environ.get("STANDUP_CONFIG", "~/.config/standup-bot/config.env")).expanduser()
 # Only these are read from the environment: os.environ has many unrelated variables.
@@ -492,7 +494,11 @@ def telegram_credentials(cfg: dict[str, str]) -> tuple[str, str]:
 # ---------------------------------------------------------------- main
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog="standup-bot", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "install", "uninstall"],
+                        help="run the standup (default), or install/uninstall the systemd timer")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--dry-run", action="store_true", help="print instead of sending")
     parser.add_argument("--since", help="start of the time window (ISO 8601)")
     parser.add_argument("--force", action="store_true", help="run even on a day off or during a pause")
@@ -500,6 +506,9 @@ def main() -> int:
                         help="send without moving the window (for manual tests)")
     parser.add_argument("--no-llm", action="store_true", help="use the plain template only")
     args = parser.parse_args()
+    if args.command != "run":
+        from . import installer
+        return installer.install() if args.command == "install" else installer.uninstall()
 
     now = datetime.now().astimezone()
     cfg = load_config()
@@ -563,7 +572,3 @@ def main() -> int:
     if not args.no_checkpoint:
         save_checkpoint(now)  # only move the window after a successful send
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

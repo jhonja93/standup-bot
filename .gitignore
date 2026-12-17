@@ -1,3 +1,6 @@
 __pycache__/
 *.env
 !config.example.env
+build/
+dist/
+*.egg-info/

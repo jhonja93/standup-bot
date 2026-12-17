@@ -3,4 +3,5 @@ Description=Daily standup summary (Telegram)
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 %h/Documents/standup-bot/standup.py
+# Filled in by `standup-bot install`.
+ExecStart=@EXEC_START@

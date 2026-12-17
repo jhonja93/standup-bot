@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import standup
-from standup import load_config
+import standup_bot.cli as standup
+from standup_bot.cli import load_config
 
 
 class LoadConfigTest(unittest.TestCase):

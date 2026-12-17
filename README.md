@@ -43,8 +43,7 @@ Jira (acli)           ┘
 ## Requirements
 
 - Linux with systemd
-- Python 3.9+
-- The [`holidays`](https://github.com/vacanza/holidays) package for public holidays (`sudo dnf install python3-holidays`, `sudo apt install python3-holidays` or `pip install --user holidays`). Without it, only weekends are skipped and the report says so.
+- Python 3.9+ and [`pipx`](https://pipx.pypa.io/) (`sudo dnf install pipx` or `sudo apt install pipx`)
 - `git`
 - Optional:
   - [`gh`](https://cli.github.com/), logged in, for PRs and reviews
@@ -60,12 +59,15 @@ Each optional source can be turned off in the config.
 2. **Install.**
 
    ```bash
-   git clone git@github.com:jhonja93/standup-bot.git
-   cd standup-bot
-   ./install.sh
+   pipx install git+https://github.com/jhonja93/standup-bot.git@v1.1.0
+   standup-bot install
    ```
 
-   This creates `~/.config/standup-bot/config.env` (mode `600`), installs the systemd user timer and enables lingering so the timer runs even when you're not logged in.
+   pipx installs the bot and its dependencies (such as [`holidays`](https://github.com/vacanza/holidays)) in their own virtualenv. `standup-bot install` creates `~/.config/standup-bot/config.env` (mode `600`, never overwritten), installs the systemd user timer and enables lingering so the timer runs even when you're not logged in.
+
+   Install from the git URL, not by name: the `standup-bot` package on PyPI is a different project.
+
+   **From a clone instead:** `git clone` the repo and run `./install.sh`. The timer then runs the clone's `standup.py` with the system Python, and `holidays` must come from your distro (`python3-holidays`) or `pip install --user holidays`. Without it, only weekends are skipped and the report says so.
 
 3. **Configure.** Put your bot token in `~/.config/standup-bot/config.env`, then send any message to your bot and get your chat id:
 
@@ -78,9 +80,13 @@ Each optional source can be turned off in the config.
 4. **Test it.**
 
    ```bash
-   ./standup.py --dry-run --force               # print the report, send nothing
-   ./standup.py --force --no-checkpoint         # send it, but keep tomorrow's window intact
+   standup-bot --dry-run --force               # print the report, send nothing
+   standup-bot --force --no-checkpoint         # send it, but keep tomorrow's window intact
    ```
+
+**Upgrade** to a newer release with `pipx install --force git+https://github.com/jhonja93/standup-bot.git@vX.Y.Z`. Run `standup-bot install` again only if the release notes say so: it rewrites the units but keeps your config.
+
+**Upgrading a clone install from 1.0:** after `git pull`, run `./install.sh` again (or switch to pipx). 1.0 linked the timer to `systemd/standup-bot.timer`, which moved into the package.
 
 ## Configuration
 
@@ -112,8 +118,10 @@ Each optional source can be turned off in the config.
 ## Usage
 
 ```
-standup.py [--dry-run] [--force] [--no-checkpoint] [--no-llm] [--since ISO_DATE]
+standup-bot [run|install|uninstall] [--dry-run] [--force] [--no-checkpoint] [--no-llm] [--since ISO_DATE] [--version]
 ```
+
+`run` is the default. From a clone, `./standup.py` takes the same arguments.
 
 | Flag | Effect |
 |---|---|
@@ -123,7 +131,15 @@ standup.py [--dry-run] [--force] [--no-checkpoint] [--no-llm] [--since ISO_DATE]
 | `--no-llm` | Use the plain template even if `LLM_ENABLED=true`. |
 | `--since` | Override the window start, e.g. `--since 2026-10-10T00:00`. |
 
-Change the time in `systemd/standup-bot.timer` (`OnCalendar=*-*-* 05:00`) and run `systemctl --user daemon-reload`. Keep it daily: which days get a report is decided by the script.
+To change the time, run `systemctl --user edit standup-bot.timer` and add:
+
+```ini
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 06:30
+```
+
+The empty `OnCalendar=` clears the default 05:00. This override lives in `standup-bot.timer.d/`, so `standup-bot install` doesn't undo it. Keep it daily: which days get a report is decided by the script.
 
 ## Privacy
 
@@ -157,10 +173,9 @@ The calendar tests pin known US and Ecuador dates, including moved holidays. Run
 ## Uninstall
 
 ```bash
-systemctl --user disable --now standup-bot.timer
-rm ~/.config/systemd/user/standup-bot.{service,timer}
-rm -r ~/.config/standup-bot ~/.local/state/standup-bot
-systemctl --user daemon-reload
+standup-bot uninstall                              # removes the timer and service
+rm -r ~/.config/standup-bot ~/.local/state/standup-bot   # config and state, if you don't need them
+pipx uninstall standup-bot
 ```
 
 ## License

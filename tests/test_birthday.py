@@ -4,8 +4,8 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-import standup
-from standup import is_birthday, send_birthday
+import standup_bot.cli as standup
+from standup_bot.cli import is_birthday, send_birthday
 
 
 class IsBirthdayTest(unittest.TestCase):
