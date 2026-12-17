@@ -1,0 +1,32 @@
+import json
+import unittest
+from datetime import datetime, timezone
+from unittest import mock
+
+import standup
+from standup import Report, collect_github
+
+
+class CollectGithubTest(unittest.TestCase):
+    def gh_calls(self, owners):
+        """Search arguments collect_github passes to gh, with gh returning no PRs."""
+        with mock.patch.object(standup, "run", return_value=json.dumps([])) as run:
+            report = Report(since=datetime(2026, 12, 16, tzinfo=timezone.utc))
+            collect_github(report, owners)
+        self.assertEqual(report.errors, [])
+        return [c.args[0] for c in run.call_args_list if c.args[0][:3] == ["gh", "search", "prs"]]
+
+    def test_owners_limit_both_searches(self):
+        searches = self.gh_calls(["my-company", "other-org"])
+        self.assertEqual(len(searches), 2)  # authored and reviewed
+        for cmd in searches:
+            self.assertIn("--owner=my-company", cmd)
+            self.assertIn("--owner=other-org", cmd)
+
+    def test_no_owners_searches_everywhere(self):
+        for cmd in self.gh_calls([]):
+            self.assertFalse(any(a.startswith("--owner") for a in cmd))
+
+
+if __name__ == "__main__":
+    unittest.main()

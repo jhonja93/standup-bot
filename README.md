@@ -100,6 +100,7 @@ Each optional source can be turned off in the config.
 | `GIT_EMAILS` | — | Comma-separated author emails to include. |
 | `EXCLUDE_REPOS` | — | Comma-separated folder names to skip (forks, vendored code). |
 | `GITHUB_ENABLED` | `true` | Include your PRs and the PRs you reviewed. |
+| `GITHUB_OWNERS` | all | Comma-separated GitHub users/orgs, e.g. `my-company`. Only PRs in their repos count, so personal projects stay out of a work standup. |
 | `MEMORY_ENABLED` | `true` | Include Claude Code memories of type `project` updated in the window. |
 | `JIRA_ENABLED` | `true` | Include your open Jira tickets. |
 | `ACLI_BIN` | `~/.local/bin/acli` | Path to the Atlassian CLI. |

@@ -32,7 +32,7 @@ CONFIG_PATH = Path(os.environ.get("STANDUP_CONFIG", "~/.config/standup-bot/confi
 CONFIG_KEYS = (
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HOLIDAY_COUNTRIES", "EXTRA_DAYS_OFF", "EXTRA_WORKDAYS",
     "BIRTHDAY", "BIRTHDAY_MESSAGE", "PAUSE_UNTIL", "PROJECTS_DIR", "GIT_EMAILS", "EXCLUDE_REPOS",
-    "GITHUB_ENABLED", "MEMORY_ENABLED", "JIRA_ENABLED", "ACLI_BIN", "JIRA_JQL", "LLM_ENABLED",
+    "GITHUB_ENABLED", "GITHUB_OWNERS", "MEMORY_ENABLED", "JIRA_ENABLED", "ACLI_BIN", "JIRA_JQL", "LLM_ENABLED",
     "CLAUDE_BIN", "CLAUDE_MODEL",
 )
 STATE_PATH = Path("~/.local/state/standup-bot/last_run").expanduser()
@@ -234,20 +234,24 @@ def collect_git(report: Report, repos: list[Path], emails: list[str]) -> None:
             report.errors.append(f"git {repo.name}: {exc}")
 
 
-def collect_github(report: Report) -> None:
+def collect_github(report: Report, owners: list[str]) -> None:
     """PRs you opened, merged or closed, and PRs you reviewed, within the window.
+
+    `owners` limits both searches to those users/orgs (empty = all), so personal projects stay
+    out and don't use up the result limit.
 
     GitHub's `updated` filter only has day granularity and fires on any change (a comment,
     a CI status), so it's just a coarse pre-filter; the exact check happens here.
     """
     day = report.since.date().isoformat()
     fields = "repository,title,state,number,isDraft,createdAt,closedAt"
+    owner_args = [f"--owner={o}" for o in owners]
 
     def within(timestamp: str | None) -> bool:
         return bool(timestamp) and datetime.fromisoformat(timestamp.replace("Z", "+00:00")) >= report.since
 
     try:
-        authored = json.loads(run(["gh", "search", "prs", "--author=@me", f"--updated=>={day}",
+        authored = json.loads(run(["gh", "search", "prs", "--author=@me", *owner_args, f"--updated=>={day}",
                                    "--json", fields, "--limit", "30"]))
         mine = {(pr["repository"]["name"], pr["number"]) for pr in authored}
         for pr in authored:
@@ -261,7 +265,7 @@ def collect_github(report: Report) -> None:
                 continue  # touched by someone else, not by you
             report.prs.append(f"[{action}] {pr['repository']['name']}#{pr['number']} {pr['title']}")
 
-        reviewed = json.loads(run(["gh", "search", "prs", "--reviewed-by=@me", f"--updated=>={day}",
+        reviewed = json.loads(run(["gh", "search", "prs", "--reviewed-by=@me", *owner_args, f"--updated=>={day}",
                                    "--json", fields, "--limit", "30"]))
         login = run(["gh", "api", "user", "--jq", ".login"]).strip()
         for pr in reviewed:
@@ -523,7 +527,7 @@ def main() -> int:
     repos = find_repos(root, csv(cfg.get("EXCLUDE_REPOS", "")))
     collect_git(report, repos, csv(cfg.get("GIT_EMAILS", "")))
     if cfg.get("GITHUB_ENABLED", "true") == "true":
-        collect_github(report)
+        collect_github(report, csv(cfg.get("GITHUB_OWNERS", "")))
     if cfg.get("MEMORY_ENABLED", "true") == "true":
         collect_memory(report, root, csv(cfg.get("EXCLUDE_REPOS", "")))
     if cfg.get("JIRA_ENABLED", "true") == "true":
