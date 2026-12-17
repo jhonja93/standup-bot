@@ -6,6 +6,7 @@ moved holidays are named, the "moved" cases fail instead of the bot silently ski
 
 import unittest
 from datetime import date, datetime
+from unittest import mock
 
 import holidays  # noqa: F401  (fail loudly if the package is missing)
 
@@ -52,6 +53,15 @@ class CalendarTest(unittest.TestCase):
     def test_first_run_window_skips_days_off(self):
         start = previous_workday_start(datetime(2026, 10, 13, 5), self.calendar)
         self.assertEqual(start.date(), date(2026, 10, 8))  # skips Fri 9 (EC) and Mon 12 (US)
+
+    def test_moved_holidays_do_not_depend_on_the_locale(self):
+        # holidays names days in the locale's language: under C.UTF-8 EC says "(observado)".
+        for lang in ("C.UTF-8", "es_EC.UTF-8", "en_US.UTF-8"):
+            env = {"LANG": lang, "LC_ALL": "", "LC_MESSAGES": "", "LANGUAGE": ""}
+            with self.subTest(lang=lang), mock.patch.dict("os.environ", env):
+                self.calendar = Calendar(["US", "EC"], extra_off=[], extra_work=[])
+                self.assertOff("2027-08-09")
+                self.assertWorkday("2027-08-10")
 
 
 if __name__ == "__main__":

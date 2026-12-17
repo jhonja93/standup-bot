@@ -95,7 +95,10 @@ class Calendar:
             self._cache[year] = days
             return days
         for country in self.countries:
-            for day, name in moved_holidays(holidays.country_holidays(country, years=year)).items():
+            # Names follow the process locale unless pinned (C.UTF-8 gives EC "(observado)"),
+            # and moved_holidays() matches the English " (observed)" suffix.
+            names = holidays.country_holidays(country, years=year, language="en_US")
+            for day, name in moved_holidays(names).items():
                 days[day] = f"{days[day]}, " if day in days else ""
                 days[day] += f"{country}: {name}"
         self._cache[year] = days
